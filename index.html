@@ -53,6 +53,11 @@
     .input-area input { flex: 1; min-width: 0; margin: 0; background: #f4f1fa; color: #222; border: 1px solid #ddd; border-radius: 25px; }
     .input-area button { background: #8756ed; color: white; border: none; border-radius: 25px; padding: 10px 15px; cursor: pointer; }
     #typing { display: none; color: gray; font-size: 12px; padding: 7px 15px; background: #f8f6ff; }
+    .msg-tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+    .verify-btn { border: 1px solid #b9a2ed; color: #6840ad; background: #f7f2ff; border-radius: 16px; padding: 6px 10px; font-size: 11px; cursor: pointer; }
+    .source-list { margin-top: 9px; padding-top: 8px; border-top: 1px solid #d8cdef; font-size: 11px; }
+    .source-list a { display: block; color: #6840ad; margin-top: 5px; overflow-wrap: anywhere; }
+    .check-label { display: inline-block; margin-top: 7px; color: #6840ad; font-size: 11px; font-weight: bold; }
     .history-item { background: #30234f; padding: 15px; border-radius: 12px; margin-bottom: 10px; cursor: pointer; }
     .history-item small { display: block; color: #bcb2d4; margin-top: 6px; }
     .history-item button { margin-top: 10px; }
@@ -109,7 +114,7 @@
           <button class="secondary" onclick="newChat()"> New chat </button>
         </div>
         <div class="messages" id="messages"></div>
-        <div id="typing">Assistant is typing...</div>
+        <div id="typing">Buggy is thinking...</div>
         <div class="quick" id="quick"></div>
         <div class="input-area">
           <input id="userInput" placeholder="Type your message..." onkeydown="if(event.key==='Enter')sendMessage()">
@@ -223,9 +228,9 @@
     }
 
     // =========================
-    // CHAT SYSTEM
+    // CHAT SYSTEM — NETLIFY + GEMINI
     // =========================
-    let stage = 0;
+    let requestInProgress = false;
 
     function newChat() {
       currentChat = {
@@ -234,17 +239,17 @@
         messages: []
       };
       chats.unshift(currentChat);
-      stage = 0;
-      addMessage("Hey there! 💜 Welcome to Buggy's Space. How has your day been so far?", "bot");
-      setQuick(["Amazing 😁", "Pretty good 🙂", "Just average 😐", "Not so good 😔"]);
+      addMessage("Hey there! 💜 Welcome to Buggy's Space. What's on your mind today?", "bot");
+      setQuick(["How are you?", "Tell me something interesting", "I want to talk"]);
       saveData();
     }
 
-    function addMessage(text, sender) {
+    function addMessage(text, sender, meta = {}) {
       currentChat.messages.push({
-        sender: sender,
-        text: text,
-        time: new Date().toISOString()
+        sender,
+        text,
+        time: new Date().toISOString(),
+        ...meta
       });
       saveData();
       renderChat();
@@ -253,18 +258,64 @@
     function renderChat() {
       const box = document.getElementById("messages");
       box.innerHTML = "";
-      currentChat.messages.forEach(m => {
+
+      currentChat.messages.forEach((m, index) => {
         const div = document.createElement("div");
         div.className = "msg " + m.sender;
+
         const content = document.createElement("span");
         content.textContent = m.text;
+        div.appendChild(content);
+
+        if (m.verificationMode && m.verificationMode !== "none") {
+          const status = document.createElement("span");
+          status.className = "check-label";
+          status.textContent = m.verificationMode === "manual"
+            ? "✓ Manually checked with Google Search"
+            : "✓ Search used for this answer";
+          div.appendChild(status);
+        }
+
+        if (Array.isArray(m.sources) && m.sources.length) {
+          const sourceBox = document.createElement("div");
+          sourceBox.className = "source-list";
+          const heading = document.createElement("strong");
+          heading.textContent = "Sources:";
+          sourceBox.appendChild(heading);
+
+          m.sources.forEach(source => {
+            if (!source || typeof source.url !== "string") return;
+            try {
+              const url = new URL(source.url);
+              if (url.protocol !== "https:" && url.protocol !== "http:") return;
+              const link = document.createElement("a");
+              link.href = url.href;
+              link.target = "_blank";
+              link.rel = "noopener noreferrer";
+              link.textContent = source.title || url.hostname;
+              sourceBox.appendChild(link);
+            } catch (_) {}
+          });
+          div.appendChild(sourceBox);
+        }
+
+        if (m.sender === "bot" && m.aiResponse) {
+          const tools = document.createElement("div");
+          tools.className = "msg-tools";
+          const verify = document.createElement("button");
+          verify.className = "verify-btn";
+          verify.textContent = "🛡️ Verify this answer";
+          verify.onclick = () => verifyAnswer(index);
+          tools.appendChild(verify);
+          div.appendChild(tools);
+        }
+
         const time = document.createElement("span");
         time.className = "time";
         time.textContent = new Date(m.time).toLocaleTimeString([], {
           hour: "2-digit",
           minute: "2-digit"
         });
-        div.appendChild(content);
         div.appendChild(time);
         box.appendChild(div);
       });
@@ -274,7 +325,7 @@
     function setQuick(items) {
       const quick = document.getElementById("quick");
       quick.innerHTML = "";
-      items.forEach(item => {
+      (items || []).forEach(item => {
         const button = document.createElement("button");
         button.textContent = item;
         button.onclick = () => sendQuick(item);
@@ -287,124 +338,92 @@
       sendMessage();
     }
 
-    function sendMessage() {
+    function makeHistory() {
+      if (!currentChat) return [];
+      return currentChat.messages
+        .slice(-11, -1)
+        .filter(m => m && typeof m.text === "string")
+        .map(m => ({
+          role: m.sender === "user" ? "user" : "model",
+          parts: [{ text: m.text.slice(0, 4000) }]
+        }));
+    }
+
+    async function askBuggy(message, verify = false) {
+      const response = await fetch("/.netlify/functions/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message,
+          history: makeHistory(),
+          verify
+        })
+      });
+
+      let data;
+      try {
+        data = await response.json();
+      } catch (_) {
+        throw new Error("Buggy received an unreadable response. Please try again.");
+      }
+
+      if (!response.ok) {
+        throw new Error(data.error || "Buggy couldn't answer right now. Please try again.");
+      }
+      return data;
+    }
+
+    async function sendMessage() {
+      if (requestInProgress) return;
       const input = document.getElementById("userInput");
       const text = input.value.trim();
       if (!text) return;
       if (!currentChat) newChat();
+
       addMessage(text, "user");
       input.value = "";
-      document.getElementById("typing").style.display = "block";
       document.getElementById("quick").innerHTML = "";
-      setTimeout(() => {
-        document.getElementById("typing").style.display = "none";
-        const result = getReply(text);
-        if (result.reply) {
-          addMessage(result.reply, "bot");
-          setQuick(result.options);
-        }
-      }, 800);
+      await getAIReply(text, false);
     }
 
-    // =========================
-    // CONVERSATION RESPONSES
-    // =========================
-    function getReply(message) {
-      const text = message.toLowerCase();
-      if (stage === 0) {
-        stage = 1;
-        if (text.includes("not so good") || text.includes("bad") || text.includes("sad")) {
-          return {
-            reply: "I'm sorry today hasn't been great. 💜 Would you like to tell me what happened?",
-            options: ["I want to talk about it", "It's a long story", "Let's move on"]
-          };
-        }
-        return {
-          reply: "Glad you're sharing! 😊 Now, how would you rate today compared to yesterday? Give it a score from 1 to 10.",
-          options: ["Better than yesterday 👍", "About the same 🙂", "Worse than yesterday 😔"]
-        };
+    async function getAIReply(message, verify) {
+      requestInProgress = true;
+      const input = document.getElementById("userInput");
+      const sendButton = document.querySelector(".input-area button");
+      const typing = document.getElementById("typing");
+      typing.textContent = verify ? "Buggy is checking the answer..." : "Buggy is thinking...";
+      typing.style.display = "block";
+      input.disabled = true;
+      if (sendButton) sendButton.disabled = true;
+
+      try {
+        const data = await askBuggy(message, verify);
+        addMessage(data.reply || "I couldn't generate a response.", "bot", {
+          aiResponse: true,
+          sources: Array.isArray(data.sources) ? data.sources : [],
+          verificationMode: data.verificationMode || "none"
+        });
+      } catch (error) {
+        addMessage(error.message || "Something went wrong. Please try again.", "bot");
+      } finally {
+        requestInProgress = false;
+        typing.style.display = "none";
+        input.disabled = false;
+        if (sendButton) sendButton.disabled = false;
+        input.focus();
       }
-      if (text.includes("talk about it") || text.includes("long story")) {
-        stage = 2;
-        return {
-          reply: "Take your time. What was the biggest thing that affected your day?",
-          options: ["School or work", "Family or friends", "Something personal"]
-        };
-      }
-      if (text.includes("move on")) {
-        stage = 1;
-        return {
-          reply: "Of course. No pressure. On a scale of 1–10, how would you rate today compared to yesterday?",
-          options: ["Better", "About the same", "Worse"]
-        };
-      }
-      if (stage === 1) {
-        stage = 2;
-        return {
-          reply: "Interesting! 😊 What was the best part of your day? Even the smallest moment counts.",
-          options: ["Spending time with someone", "Achieving something", "Having some peace", "Something else"]
-        };
-      }
-      if (stage === 2) {
-        stage = 3;
-        return {
-          reply: "That sounds memorable! ✨ Was there anything today that stressed you out or didn't go as planned?",
-          options: ["Yes, unfortunately", "Not really", "A little"]
-        };
-      }
-      if (stage === 3) {
-        stage = 4;
-        return {
-          reply: "Thanks for sharing. ❤️ If you could change one thing about today, what would it be?",
-          options: ["Nothing really", "I'd change a few things", "I'd make more time for myself"]
-        };
-      }
-      if (stage === 4) {
-        stage = 5;
-        return {
-          reply: "I hear you! 💜 What's one thing you're looking forward to tomorrow?",
-          options: ["A new opportunity", "Seeing someone", "Getting things done", "Just a peaceful day"]
-        };
-      }
-      if (stage === 5) {
-        stage = 6;
-        return {
-          reply: "I hope tomorrow brings something wonderful! ✨ Thanks for sharing your day with me. Would you like to keep chatting?",
-          options: ["Yes, let's continue 💬", "Maybe later 👋"]
-        };
-      }
-      if (text.includes("maybe later")) {
-        return {
-          reply: "No worries! Thanks for spending some time in Buggy's Space. Take care! 💜",
-          options: ["Start a new chat"]
-        };
-      }
-      if (text.includes("start a new chat")) {
-        newChat();
-        return { reply: "", options: [] };
-      }
-      if (text.includes("yes") || text.includes("continue")) {
-        return {
-          reply: "Wonderful! 😁 Tell me something interesting about yourself. What's something you've been thinking about lately?",
-          options: ["My goals", "Something exciting", "Just life generally"]
-        };
-      }
-      if (text.includes("thank")) {
-        return {
-          reply: "You're always welcome! 💜",
-          options: ["Keep chatting", "New topic"]
-        };
-      }
-      if (text.includes("hello") || text.includes("hi")) {
-        return {
-          reply: "Hey again! 😊 What's on your mind?",
-          options: ["Tell me a joke", "Let's talk about life", "Something random"]
-        };
-      }
-      return {
-        reply: "That's interesting! Tell me a little more. I'm listening. 💜",
-        options: ["Tell me more", "Ask me something else"]
-      };
+    }
+
+    async function verifyAnswer(index) {
+      if (requestInProgress || !currentChat) return;
+      const answer = currentChat.messages[index];
+      if (!answer || answer.sender !== "bot" || !answer.aiResponse) return;
+
+      addMessage("Please verify this answer.", "user");
+      const verificationRequest =
+        "Please fact-check the following Buggy's Space answer. Assess its factual claims, look for reliable evidence, identify anything inaccurate or uncertain, and provide sources:\n\n" +
+        answer.text.slice(0, 3500);
+      await getAIReply(verificationRequest, true);
     }
 
     // =========================
@@ -450,81 +469,4 @@
       const total = moods.length;
       const average = total ? moods.reduce((sum, m) => sum + m.rating, 0) / total : 0;
       document.getElementById("homeEntries").textContent = total;
-      document.getElementById("homeAverage").textContent = total ? average.toFixed(1) + "/10" : "--";
-      document.getElementById("totalMoods").textContent = total;
-      document.getElementById("averageMood").textContent = total ? average.toFixed(1) + "/10" : "--";
-
-      const today = moods.find(m => m.date === todayKey());
-      const yesterday = moods.find(m => m.date === previousDayKey());
-
-      if (today) {
-        selectedEmoji = today.mood;
-        document.getElementById("rating").value = today.rating;
-        document.getElementById("ratingValue").textContent = today.rating;
-        document.getElementById("moodNote").value = today.note || "";
-        document.querySelectorAll(".mood-options button").forEach(b => {
-          b.classList.toggle("selected", b.textContent === today.mood);
-        });
-      }
-
-      const comparison = document.getElementById("comparison");
-      if (today && yesterday) {
-        const difference = today.rating - yesterday.rating;
-        if (difference > 0) {
-          comparison.textContent = "Your rating is up by " + difference + " point(s) compared to yesterday. 🌟";
-        } else if (difference < 0) {
-          comparison.textContent = "Your rating is down by " + Math.abs(difference) + " point(s) compared to yesterday. Remember, every day is different. 💜";
-        } else {
-          comparison.textContent = "Your rating is the same as yesterday. 🙂";
-        }
-      } else if (today) {
-        comparison.textContent = "Check in again tomorrow to see how your days compare! ✨";
-      } else {
-        comparison.textContent = "Log today's mood to see your daily comparison.";
-      }
-    }
-
-    // =========================
-    // HISTORY PAGE
-    // =========================
-    function renderHistory() {
-      const list = document.getElementById("historyList");
-      list.innerHTML = "";
-      if (!chats.length) {
-        list.innerHTML = '<div class="empty">No previous conversations yet. Start chatting to save your first one! 💜</div>';
-        return;
-      }
-      chats.forEach((chat, index) => {
-        const div = document.createElement("div");
-        div.className = "history-item";
-        const preview = chat.messages.length > 1
-          ? chat.messages[1].text
-          : (chat.messages[0]?.text || "Empty conversation");
-        div.innerHTML = `
-          <strong>Chat from ${chat.date}</strong>
-          <small>${preview}</small>
-          <button class="secondary" onclick="event.stopPropagation(); deleteChat(${index})">Delete</button>
-        `;
-        div.onclick = () => {
-          currentChat = chat;
-          renderChat();
-          showPage("chat");
-        };
-        list.appendChild(div);
-      });
-    }
-
-    function deleteChat(index) {
-      chats.splice(index, 1);
-      saveData();
-      renderHistory();
-    }
-
-    // =========================
-    // INITIALIZE APP
-    // =========================
-    updateDashboard();
-    newChat();
-  </script>
-</body>
-</html>
+      document.getElementById("homeAverage").textContent = total ? average.toFixed(1) + "/10" : "--
