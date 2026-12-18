@@ -469,4 +469,81 @@
       const total = moods.length;
       const average = total ? moods.reduce((sum, m) => sum + m.rating, 0) / total : 0;
       document.getElementById("homeEntries").textContent = total;
-      document.getElementById("homeAverage").textContent = total ? average.toFixed(1) + "/10" : "--
+      document.getElementById("homeAverage").textContent = total ? average.toFixed(1) + "/10" : "--";
+      document.getElementById("totalMoods").textContent = total;
+      document.getElementById("averageMood").textContent = total ? average.toFixed(1) + "/10" : "--";
+
+      const today = moods.find(m => m.date === todayKey());
+      const yesterday = moods.find(m => m.date === previousDayKey());
+
+      if (today) {
+        selectedEmoji = today.mood;
+        document.getElementById("rating").value = today.rating;
+        document.getElementById("ratingValue").textContent = today.rating;
+        document.getElementById("moodNote").value = today.note || "";
+        document.querySelectorAll(".mood-options button").forEach(b => {
+          b.classList.toggle("selected", b.textContent === today.mood);
+        });
+      }
+
+      const comparison = document.getElementById("comparison");
+      if (today && yesterday) {
+        const difference = today.rating - yesterday.rating;
+        if (difference > 0) {
+          comparison.textContent = "Your rating is up by " + difference + " point(s) compared to yesterday. 🌟";
+        } else if (difference < 0) {
+          comparison.textContent = "Your rating is down by " + Math.abs(difference) + " point(s) compared to yesterday. Remember, every day is different. 💜";
+        } else {
+          comparison.textContent = "Your rating is the same as yesterday. 🙂";
+        }
+      } else if (today) {
+        comparison.textContent = "Check in again tomorrow to see how your days compare! ✨";
+      } else {
+        comparison.textContent = "Log today's mood to see your daily comparison.";
+      }
+    }
+
+    // =========================
+    // HISTORY PAGE
+    // =========================
+    function renderHistory() {
+      const list = document.getElementById("historyList");
+      list.innerHTML = "";
+      if (!chats.length) {
+        list.innerHTML = '<div class="empty">No previous conversations yet. Start chatting to save your first one! 💜</div>';
+        return;
+      }
+      chats.forEach((chat, index) => {
+        const div = document.createElement("div");
+        div.className = "history-item";
+        const preview = chat.messages.length > 1
+          ? chat.messages[1].text
+          : (chat.messages[0]?.text || "Empty conversation");
+        div.innerHTML = `
+          <strong>Chat from ${chat.date}</strong>
+          <small>${preview}</small>
+          <button class="secondary" onclick="event.stopPropagation(); deleteChat(${index})">Delete</button>
+        `;
+        div.onclick = () => {
+          currentChat = chat;
+          renderChat();
+          showPage("chat");
+        };
+        list.appendChild(div);
+      });
+    }
+
+    function deleteChat(index) {
+      chats.splice(index, 1);
+      saveData();
+      renderHistory();
+    }
+
+    // =========================
+    // INITIALIZE APP
+    // =========================
+    updateDashboard();
+    newChat();
+  </script>
+</body>
+</html>
